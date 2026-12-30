@@ -47,6 +47,7 @@ Dry runs on real open-source projects:
 | 🐍 flask | 494 | **494** | 0 |
 | 🐍 jinja | 911 | **911** | 0 |
 | 🐍 httpx | 1,417 | **1,417** | 2 |
+| 🐍 pyupgrade | 1,101 | **1,101** | 0 |
 | 🐍 networkx | 9,631 | **9,625** | 0 |
 | 🐹 go-sqlite3 | 81 | **81** | 0 |
 | 🐹 caddy | 3,006 | **2,820** | 0 |
@@ -162,6 +163,10 @@ Both work, and there's nothing to configure: if `uv` is installed it gets the jo
 
 So if you develop on a Mac and CI runs Linux, go with `uv`.
 
+**What it reads:** `uv.lock`, `pyproject.toml`, `setup.py`, `setup.cfg` and your `requirements` files. On Poetry or Pipenv? Export a `requirements.txt` first.
+
+**Got a private package index?** Its address is kept, but logins never go into the generated files. Bazel reads those from `~/.netrc`.
+
 ### Prefer driving stick?
 
 The scripts work without an AI tool, though the "likely cause" slots in the report are then yours to fill in. Use `bazelify_py.py` for Python and `bazelify_go.py` for Go:
@@ -227,6 +232,8 @@ As small as each language allows, because small targets mean Bazel rebuilds less
 - **One language per repo.** If yours has both Python and Go, you pick one to convert.
 - **Big cycles blunt the benefit.** See Flask, above.
 - **Python test data is shared.** Changing any data file reruns every test.
+- **Several Python packages in one repo?** A sub-package with its own `pyproject.toml` or `setup.py` isn't converted, so tests that import it fail under Bazel. The report says which.
+- **No `--find-links` folders.** Bazel only gets Python packages from an index.
 - **New Python cycles need a hand.** So do new files under a `src/` layout. Rerunning the dry run shows the lines to copy.
 - **Go 1.26 or newer** is used for the build, even if your `go.mod` asks for something older.
 - **Not covered:** C/C++ files, shell scripts, docs, linting and packaging. Keep your current commands for those.

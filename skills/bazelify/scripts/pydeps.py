@@ -13,6 +13,7 @@ from driver import Stop
 # Documentation and lint dependencies add many packages that no test needs.
 SKIP = re.compile(r"(^|[-_./])docs?([-_./]|$)|documentation|lint|release|typing|mypy|develop|example")
 SELF = re.compile(r"""(?:(?:-e|--editable)[\s=]*)?["']?(?:[\w.-]+\s*(?:\[([^]]*)\])?\s*@\s*)?(?:file:)?\./?(?:\[([^]]*)\])?["']?""")
+LOGIN = re.compile(r"(https?://)[^/\s]+@([^\s#;@]+)")
 INDEX = re.compile(r"(--index-url|-i|--extra-index-url|--find-links|-f)[\s=]+(\S+)")
 LONG = {"-i": "--index-url", "-f": "--find-links"}
 
@@ -123,10 +124,11 @@ def uv_sources(pyproject, extras, groups):
 def tidy_requirements(root, files):
     """Rewrite requirements files so they can be resolved together with the project. Only for a throwaway copy.
 
-    Returns itself (did a file install the project?), extras (that it asked for) and index (its index options).
+    Returns itself (did a file install the project?), extras (that it asked for), index (its index options)
+    and logins ({dependency URL without its login: the same with it}).
     """
     root = Path(root).resolve()
-    found = SimpleNamespace(itself=False, extras=set(), index=[])
+    found = SimpleNamespace(itself=False, extras=set(), index=[], logins={})
     todo, seen = [root / f for f in files], set()
     while todo:
         f = todo.pop().resolve()
@@ -140,7 +142,7 @@ def tidy_requirements(root, files):
             # One hash makes pip demand hashes for everything, including the project itself.
             line = re.sub(r"\s+--hash[=\s]\s*\S+", "", line)
             bare = re.sub(r"(^|\s+)#.*", "", line).strip()
-            m = SELF.fullmatch(bare)
+            m = SELF.fullmatch(re.sub(r"\s+--(?:config-settings?|global-option|install-option)[=\s].*", "", bare))
             if m:
                 found.itself = True
                 found.extras |= {e.strip() for e in (m[1] or m[2] or "").split(",") if e.strip()}
@@ -151,6 +153,8 @@ def tidy_requirements(root, files):
                 if m[1] in ("-f", "--find-links") and "://" not in value and (f.parent / value).exists():
                     value = "./" + os.path.relpath((f.parent / value).resolve(), root)
                 found.index.append(f"{LONG.get(m[1], m[1])} {value}")
+            else:
+                found.logins.update((u[1] + u[2], u[0]) for u in LOGIN.finditer(bare))
             m = re.match(r"(?:-r|--requirement|-c|--constraint)[\s=]*(\S+)", bare)
             if m:
                 todo.append(f.parent / m[1])
@@ -164,6 +168,13 @@ def tidy_requirements(root, files):
 def strip_logins(text):
     """Remove logins from http(s) URLs. ${VARIABLES} are not secrets, and stay."""
     return re.sub(r"(https?://)(?![^/\s]*\$\{)[^/@\s]+@", r"\1", text)
+
+
+def restore_logins(pins, logins):
+    """Put back the logins that pip leaves out of its report, for the native install only."""
+    for url, full in logins.items():
+        pins = re.sub(re.escape(url) + r"(?=[@#\s]|$)", lambda _: full, pins)
+    return pins
 
 
 def drop_local(lock):

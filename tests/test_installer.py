@@ -50,6 +50,17 @@ class Requirements(unittest.TestCase):
         for line in (".[a,b]", "-e .[a, b]  # note", "-e '.[a,b]'", "acme[a,b] @ file:."):
             self.assertEqual(self.tidy({"requirements.txt": line})[1].extras, {"a", "b"}, line)
 
+    def test_self_install_with_pip_options(self):
+        d, got = self.tidy({"requirements.txt": "-e .[a] --config-settings editable_mode=compat\nx\n"})
+        self.assertEqual((got.itself, got.extras), (True, {"a"}))
+        self.assertEqual((d / "requirements.txt").read_text().split(), ["x"])
+
+    def test_url_logins_that_pip_drops_are_put_back(self):
+        _, got = self.tidy({"requirements.txt": "p @ https://u:pw@h/p.whl\nq @ git+https://tok@h/q.git@main#subdirectory=s\n-i https://a:b@h/simple\n"})
+        pins = "p @ https://h/p.whl\nq @ git+https://h/q.git@abc#subdirectory=s\nz==1\n"
+        self.assertEqual(pydeps.restore_logins(pins, got.logins),
+                         "p @ https://u:pw@h/p.whl\nq @ git+https://tok@h/q.git@abc#subdirectory=s\nz==1\n")
+
     def test_other_lines_stay(self):
         for line in ("-e ./plugins/x", "./libs/foo", "# -e .", "git+https://h/x", "six==1.0 ; python_version < '4'"):
             d, got = self.tidy({"requirements.txt": line + "\n"})

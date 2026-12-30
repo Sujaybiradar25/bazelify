@@ -32,6 +32,13 @@ class Layout(unittest.TestCase):
         self.assertIn("# gazelle:exclude x.py", (c / "p/a/BUILD.bazel").read_text())
         self.assertIn("# gazelle:resolve py p.b.y //p:p_cycle0", (c / "BUILD.bazel").read_text())
 
+    def test_a_plugin_scanner_depends_on_every_plugin_but_not_on_empty_markers(self):
+        c = self.layout({"p/plug/__init__.py": "", "p/plug/a.py": "", "p/main.py": "import pkgutil\nfrom p import plug\npkgutil.iter_modules(plug.__path__)\n"})
+        build = (c / "p/BUILD.bazel").read_text()
+        self.assertIn('"//p/plug:a"', build)
+        self.assertNotIn("__init__\"", build)
+        self.assertIn("# gazelle:resolve py p.main //p:main", (c / "BUILD.bazel").read_text())
+
     def test_pytest_plugins_are_found_by_entry_point(self):
         d = Path(tempfile.mkdtemp())
         for name, text in {"pytest_mpl-1.dist-info": "[pytest11]\nmpl = pytest_mpl.plugin\n", "Foo.Bar-2.0.dist-info": "[pytest11]\nx = y\n",

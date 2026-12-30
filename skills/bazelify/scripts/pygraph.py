@@ -83,6 +83,9 @@ class Repo:
             self._analyse([f for f in py if not any(_under(f, d) for d in self.fixture_dirs)])
         mergeable = {f: self.edges[f] for f in self.files if not is_test(f) and not f.endswith("conftest.py")}
         self.cycles = [sorted(c) for c in strongly_connected(mergeable) if len(c) > 1]
+        # Files that load modules by scanning a package. In a cycle, the merged target already covers them.
+        merged = {f for c in self.cycles for f in c}
+        self.scanners = [f for f in sorted(self._scans) if f in mergeable and f not in merged]
 
     @staticmethod
     def walk(path):
@@ -106,7 +109,7 @@ class Repo:
         self.files = py
         self.module_of = {f: self._module(f) for f in py}
         self.by_module = {m: f for f, m in self.module_of.items()}
-        self.edges, self._names = {}, {}
+        self.edges, self._names, self._scans = {}, {}, set()
         for f in py:
             local, names = set(), set()
             for name in self._imports(f):
@@ -115,7 +118,58 @@ class Repo:
                     names.add(name)
                 elif target != f:
                     local.add(target)
-            self.edges[f], self._names[f] = local, names
+            scanned = self._scanned(f) - {f}
+            if scanned:
+                self._scans.add(f)
+            self.edges[f], self._names[f] = local | scanned, names
+
+    def _scanned(self, f):
+        """Modules this file loads through pkgutil and a package's __path__."""
+        text = (self.path / f).read_bytes()
+        if b"__path__" not in text or not re.search(rb"iter_modules|walk_packages", text):
+            return set()
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            return set()
+        nodes = list(ast.walk(tree))
+        calls = {getattr(n.func, "attr", getattr(n.func, "id", "")) for n in nodes if isinstance(n, ast.Call)}
+        if not calls & {"iter_modules", "walk_packages"}:
+            return set()
+        alias = {}
+        for n in nodes:
+            if isinstance(n, ast.Import):
+                alias.update({a.asname: a.name for a in n.names if a.asname})
+            elif isinstance(n, ast.ImportFrom):
+                base = self._base(f, n)
+                alias.update({a.asname or a.name: f"{base}.{a.name}".strip(".") for a in n.names})
+        packages = set()
+        for n in nodes:
+            if isinstance(n, ast.Attribute) and n.attr == "__path__":
+                first, dot, rest = ast.unparse(n.value).partition(".")
+                packages.add(alias.get(first, first) + dot + rest)
+            elif isinstance(n, ast.Name) and n.id == "__path__" and f.endswith("__init__.py"):
+                packages.add(self.module_of[f])
+        out = set()
+        for p in packages:
+            init = self.by_module.get(p, "")
+            if not init.endswith("__init__.py"):
+                continue
+            for other in self.files:
+                rest = other[len(_parent(init)) + 1:] if _under(other, _parent(init)) else ""
+                direct = "/" not in rest or (rest.count("/") == 1 and rest.endswith("/__init__.py"))
+                if rest and other != init and not is_test(other) and not rest.endswith("conftest.py") and (direct or "walk_packages" in calls):
+                    out.add(other)
+        return out
+
+    def _base(self, f, n):
+        """The absolute module that a `from ... import` names."""
+        if not n.level:
+            return n.module or ""
+        package = self.module_of[f] if f.endswith("__init__.py") else self.module_of[f].rpartition(".")[0]
+        parts = package.split(".")
+        parts = parts[:len(parts) - (n.level - 1)]
+        return ".".join([p for p in parts if p] + ([n.module] if n.module else []))
 
     def _resolve(self, name):
         while name:
@@ -130,16 +184,11 @@ class Repo:
         except (SyntaxError, ValueError) as e:
             self.unparsable[f] = str(e)
             return
-        package = self.module_of[f] if f.endswith("__init__.py") else self.module_of[f].rpartition(".")[0]
         for n in ast.walk(tree):
             if isinstance(n, ast.Import):
                 yield from (a.name for a in n.names)
             elif isinstance(n, ast.ImportFrom):
-                base = n.module or ""
-                if n.level:
-                    parts = package.split(".")
-                    parts = parts[:len(parts) - (n.level - 1)]
-                    base = ".".join([p for p in parts if p] + ([base] if base else []))
+                base = self._base(f, n)
                 yield from (base if a.name == "*" else f"{base}.{a.name}".strip(".") for a in n.names)
 
     def _fixtures(self, py):

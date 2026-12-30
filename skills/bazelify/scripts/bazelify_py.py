@@ -211,7 +211,7 @@ class Run(driver.Driver):
             pins, local = pydeps.pip_pins(self._pip_report(src, "lock_pytest", *args, "pytest"))
             how += "; pytest added"
         how += f"; for {platform.system()} {platform.machine()} only, so other platforms may need more packages"
-        return how, "".join(p + "\n" for p in pins), self._relative(src, local), found.index
+        return how, pydeps.restore_logins("".join(p + "\n" for p in pins), found.logins), self._relative(src, local), found.index
 
     def baseline(self):
         venv, native = self.work / "venv", self.work / "native"
@@ -318,9 +318,13 @@ use_repo(pip, "pip")
             for f in cycle:
                 label[f] = f"//{parent}:{target}"
             merged.append((parent, target, cycle))
+        merged += [(f.rpartition("/")[0], label[f].rpartition(":")[2], [f]) for f in g.scanners]
+        written = {f for _, _, c in merged for f in c}
         for parent, target, cycle in merged:
             wheels, missing = g.external(cycle, mapping)
-            deps = {label[t] for f in cycle for t in g.edges[f]} - {f"//{parent}:{target}"}
+            # Gazelle makes no target for an empty __init__.py. Tests get those files as data.
+            deps = {label[t] for f in cycle for t in g.edges[f]
+                    if not (t.endswith("__init__.py") and t not in written and (self.copy / t).stat().st_size == 0)} - {f"//{parent}:{target}"}
             deps |= {f"@pip//{w}" for w in wheels}
             away = defaultdict(list)
             srcs = []
@@ -334,7 +338,8 @@ use_repo(pip, "pip")
                 rules[d].append(f"exports_files({json.dumps(names)}, visibility = [\"//{parent}:__pkg__\"])")
             root = g.root_of(cycle[0])
             rules[parent].append(
-                "# These files import each other, so Bazel needs them in one target.\n# keep\n"
+                ("# These files import each other, so Bazel needs them in one target.\n# keep\n" if len(cycle) > 1 else
+                 "# This file loads modules by scanning a package, so its deps list every module there. Add new ones by hand.\n# keep\n") +
                 f'py_library(\n    name = "{target}",\n    srcs = {json.dumps(srcs)},\n'
                 f'    imports = ["{os.path.relpath(root or ".", parent or ".")}"],\n'
                 f'    visibility = ["//:__subpackages__"],\n    deps = {json.dumps(sorted(deps))},\n)')
@@ -370,7 +375,7 @@ use_repo(pip, "pip")
             rules[d].append(f'filegroup(\n    name = "bazelify_data",\n    srcs = {text},\n    visibility = ["//tools/bazelify:__pkg__"],\n)')
         if "src" in g.roots:
             directives["src"] += ["# gazelle:python_root", "# gazelle:python_default_visibility //:__subpackages__"]
-        resolves, in_cycle = [], {x for c in g.cycles for x in c}
+        resolves, in_cycle = [], {x for _, _, c in merged for x in c}
         for f, m in sorted(g.module_of.items(), key=lambda x: x[1]):
             names = []
             if f in in_cycle:
@@ -414,8 +419,12 @@ use_repo(pip, "pip")
         self.write(".bazelignore", "".join(d + "\n" for d in skip))
         if shutil.which("buildifier"):
             subprocess.run(["buildifier", *[str(self.copy / d / "BUILD.bazel") for d in set(directives) | set(rules)]], check=False)
-        self.save(decisions=["**Non-Python files and test data are given to every test**, so changing one reruns all tests."],
-                  other_languages=self.other_languages(g.all_files), cycles=g.cycles, fixtures=g.fixture_dirs, nested=g.nested_projects, unparsable=g.unparsable,
+        decisions = ["**Non-Python files and test data are given to every test**, so changing one reruns all tests."]
+        if g.scanners:
+            decisions.append("**Plugins found by scanning a folder are listed as dependencies** of " + ", ".join(f"`{f}`" for f in g.scanners)
+                             + ". Add new plugins to that target by hand.")
+        self.save(decisions=decisions,
+                  other_languages=self.other_languages(g.all_files), cycles=g.cycles, scanners=g.scanners, fixtures=g.fixture_dirs, nested=g.nested_projects, unparsable=g.unparsable,
                   files=g.files, files_total=len([f for f in pygraph.Repo.walk(self.copy) if f.endswith(".py") and not f.startswith("tools/bazelify/")]))
 
     def generate(self):
@@ -436,7 +445,7 @@ use_repo(pip, "pip")
             ignored.update(new)
         else:
             raise Stop("Gazelle still has unresolved imports after 6 rounds. Log: logs/gazelle.log")
-        _, missing = pygraph.Repo(self.copy, skip=["tools/bazelify"]).external([f for c in self.state["cycles"] for f in c], mapping)
+        _, missing = pygraph.Repo(self.copy, skip=["tools/bazelify"]).external([f for c in self.state["cycles"] + [self.state["scanners"]] for f in c], mapping)
         names = set(ignored)
         longest = {n: f for n, f in ignored.items() if not any(o.startswith(n + ".") for o in names)}
         longest.update({n: "(in a merged cycle)" for n in missing if n not in longest})

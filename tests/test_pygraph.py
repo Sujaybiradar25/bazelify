@@ -41,6 +41,37 @@ class Cycles(unittest.TestCase):
             "test_a.py": "import helper", "helper.py": "import test_a"}), [])
 
 
+class Scans(unittest.TestCase):
+    """Plugins loaded with pkgutil from a package's folder are dependencies that no import shows."""
+    FILES = {"p/__init__.py": "", "p/plug/__init__.py": "", "p/plug/a.py": "", "p/plug/test_a.py": "", "p/plug/sub/__init__.py": "", "p/plug/sub/b.py": ""}
+
+    def scan(self, text, extra=()):
+        return pygraph.Repo(make({**self.FILES, "p/main.py": text, **dict(extra)}))
+
+    def test_iter_modules_finds_direct_children(self):
+        for text in ("import pkgutil\nfrom p import plug\npkgutil.iter_modules(plug.__path__)",
+                     "import pkgutil\nimport p.plug\npkgutil.iter_modules(p.plug.__path__)",
+                     "from pkgutil import iter_modules\nfrom . import plug as x\npath = x.__path__\niter_modules(path)"):
+            r = self.scan(text)
+            self.assertEqual(r.edges["p/main.py"], {"p/plug/__init__.py", "p/plug/a.py", "p/plug/sub/__init__.py"}, text)
+            self.assertEqual(r.scanners, ["p/main.py"])
+
+    def test_walk_packages_goes_deeper(self):
+        r = self.scan("import pkgutil\nfrom p import plug\npkgutil.walk_packages(plug.__path__)")
+        self.assertIn("p/plug/sub/b.py", r.edges["p/main.py"])
+
+    def test_a_package_can_scan_itself(self):
+        r = self.scan("", {"p/plug/__init__.py": "import pkgutil\nlist(pkgutil.iter_modules(__path__))"}.items())
+        self.assertEqual(r.edges["p/plug/__init__.py"], {"p/plug/a.py", "p/plug/sub/__init__.py"})
+
+    def test_plugins_that_import_the_scanner_form_a_cycle(self):
+        r = self.scan("import pkgutil\nfrom p import plug\npkgutil.iter_modules(plug.__path__)", {"p/plug/a.py": "import p.main"}.items())
+        self.assertEqual((r.cycles, r.scanners), ([["p/main.py", "p/plug/a.py"]], []))
+
+    def test_path_without_a_scan_is_ignored(self):
+        self.assertEqual(self.scan("from p import plug\nprint(plug.__path__)").edges["p/main.py"], {"p/plug/__init__.py"})
+
+
 class Layout(unittest.TestCase):
     def test_src_layout_module_names(self):
         r = pygraph.Repo(make({"src/p/a.py": "", "tests/test_a.py": "import p.a"}))
