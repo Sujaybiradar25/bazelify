@@ -1,0 +1,8 @@
+{
+  "name": "bazelify",
+  "description": "Converts Python and Go repos to Bazel (Bzlmod and Gazelle), starting with a dry run that compares every test with the native run.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Sujaybiradar25"
+  }
+}

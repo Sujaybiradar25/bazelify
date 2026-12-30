@@ -1,0 +1,10 @@
+{
+  "_comment": "Tested together. The latest stable releases do not always resolve together, so change these as a set and retest.",
+  "bazel": "9.4.0",
+  "aspect_gazelle_prebuilt": "0.0.30",
+  "rules_python": "2.5.2",
+  "rules_python_gazelle_plugin": "2.5.2",
+  "rules_go": "0.66.0",
+  "gazelle": "0.55.0",
+  "oldest_go_sdk": "1.26.0"
+}
