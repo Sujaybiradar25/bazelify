@@ -55,7 +55,7 @@ def data_paths(root, test_file):
             continue
         if full.exists() and full.name not in os.listdir(full.parent):
             continue  # differs only in case, which matters on Linux
-        if full.is_file() and not p.endswith((".go", "BUILD.bazel")):
+        if full.is_file() and p != test_file and not p.endswith("BUILD.bazel"):
             out.add(p)
         elif full.is_dir() and any(f.is_file() and f.suffix != ".go" for f in full.iterdir()) and (
                 token.startswith(".") or not any(full.glob("*.go"))):
@@ -64,13 +64,14 @@ def data_paths(root, test_file):
 
 
 def declare_data(root, test_files):
-    """Add those paths to each go_test. Gazelle only adds the package's own testdata/."""
+    """Add those paths to each go_test. Gazelle only adds the package's own testdata/, and not if a Go package is inside it."""
     root, shared, declared = Path(root), {}, {}
     by_dir = {}
     for f in test_files:
         by_dir.setdefault(os.path.dirname(f), set()).update(data_paths(root, f))
-    for d, paths in sorted(by_dir.items()):
-        build = root / d / "BUILD.bazel"
+    for d, named in sorted(by_dir.items()):
+        build, testdata = root / d / "BUILD.bazel", os.path.join(d, "testdata")
+        paths = named | ({testdata} if any(f.is_file() and f.name != "BUILD.bazel" for f in (root / testdata).rglob("*")) else set())
         if not paths or not build.exists():
             continue
         globs, labels = set(), set()
@@ -88,18 +89,25 @@ def declare_data(root, test_files):
 
         def edit(m):
             rule = m[0]
+            if re.search(r"^    data = [^\n]*(\n(?!    \w+ = |\)).*)*# keep$", rule, re.M):
+                return rule  # from an earlier run, or edited by hand
             old = re.search(r'^    data = glob\(\["testdata/\*\*"\]\),\n', rule, re.M)
             patterns = sorted(globs | ({"testdata/**"} if old else set()))
-            parts = ([f"glob({json.dumps(patterns)})"] if patterns else []) + ([json.dumps(sorted(labels))] if labels else [])
+            parts = ([f"glob({json.dumps(patterns)}, allow_empty = True)"] if patterns else []) + ([json.dumps(sorted(labels))] if labels else [])
             line = f"    data = {' + '.join(parts)},  # keep\n"
             return rule.replace(old[0], line) if old else rule[:-1] + line + ")"
 
         build.write_text(re.sub(r"^go_test\(\n.*?^\)", edit, build.read_text(), flags=re.M | re.S))
-        declared[d] = sorted(paths)
+        if named:
+            declared[d] = sorted(named)
     for owner, patterns in shared.items():
         build = root / owner / "BUILD.bazel"
-        build.write_text(build.read_text().rstrip() + "\n\n# Files that tests in other packages read.\n# keep\nfilegroup(\n    name = \"bazelify_data\",\n"
-                         f"    srcs = glob({json.dumps(sorted(patterns))}, exclude = [\"**/*.go\", \"BUILD.bazel\"]),\n"
+        go = sorted(p for p in patterns if p.endswith(".go"))
+        rest = sorted(patterns - set(go))
+        srcs = " + ".join(([json.dumps(go)] if go else []) + ([f"glob({json.dumps(rest)}, allow_empty = True, exclude = [\"**/*.go\", \"BUILD.bazel\"])"] if rest else []))
+        old = re.sub(r"\n*# Files that tests in other packages read\.\n# keep\nfilegroup\(\n.*?^\)\n", "\n", build.read_text(), flags=re.M | re.S)
+        build.write_text(old.rstrip() + "\n\n# Files that tests in other packages read.\n# keep\nfilegroup(\n    name = \"bazelify_data\",\n"
+                         f"    srcs = {srcs},\n"
                          "    visibility = [\"//:__subpackages__\"],\n)\n")
     return declared
 
@@ -246,7 +254,7 @@ go_deps.gazelle_default_attributes(
         for p in xml_files:
             d = str(Path(p).parent.parent).partition("/testlogs")[2].strip("/")
             for key, (status, detail) in results.parse_junit([p]).items():
-                out[f"{self.module_of('//' + d)}::{results.go_name(key.partition('::')[2])}"] = (status, results.go_detail(detail))
+                results.record(out, f"{self.module_of('//' + d)}::{results.go_name(key.partition('::')[2])}", status, results.go_detail(detail))
         return results.explain_parents(out)
 
 

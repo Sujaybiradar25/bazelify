@@ -56,8 +56,14 @@ def go_detail(text):
 
 
 def go_name(name):
-    """Subtests named after a temp directory get a new name on every run."""
-    return re.sub(r"/[^\s]*/(?:T|tmp|_tmp)/\S*", "/<temp path>", name)
+    """Subtests named after a temp directory or a pointer get a new name on every run."""
+    return re.sub(r"0x[0-9a-f]{9,}", "<address>", re.sub(r"/[^\s]*/(?:T|tmp|_tmp)/\S*", "/<temp path>", name))
+
+
+def record(cases, key, status, detail):
+    """Tests can share a name once it is normalised. Then a failure must not be hidden."""
+    if cases.get(key, ("",))[0] != "failed":
+        cases[key] = (status, detail)
 
 
 def explain_parents(cases):
@@ -82,7 +88,7 @@ def parse_go_json(text):
             output[e.get("ImportPath") or (pkg, test)].append(e["Output"])
         elif test and action in ("pass", "fail", "skip"):
             detail = "" if action == "pass" else go_detail("".join(output[pkg, test]))
-            out[f"{pkg}::{go_name(test)}"] = ({"pass": "passed", "fail": "failed", "skip": "skipped"}[action], detail)
+            record(out, f"{pkg}::{go_name(test)}", {"pass": "passed", "fail": "failed", "skip": "skipped"}[action], detail)
         elif action == "fail" and pkg:
             failed_packages[pkg] = e.get("FailedBuild")
     for pkg, build in failed_packages.items():

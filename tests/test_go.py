@@ -50,6 +50,11 @@ class GoResults(unittest.TestCase):
         b = results.go_name("TestX//Users/me/sandbox/_tmp/77/TestX9/001")
         self.assertEqual((a, a), (b, "TestX/<temp path>"))
 
+    def test_memory_addresses_in_names_are_normalised_and_a_failure_is_kept(self):
+        self.assertEqual(results.go_name("T/A{(*A)(0x1a75a598080)}_0x1F"), "T/A{(*A)(<address>)}_0x1F")
+        text = "\n".join([ev(Action="fail", Package="m", Test="T/0x1a75a598080"), ev(Action="pass", Package="m", Test="T/0x1a75a5980c0")])
+        self.assertEqual(results.parse_go_json(text)["m::T/<address>"][0], "failed")
+
 
 class TestData(unittest.TestCase):
     def setUp(self):
@@ -67,7 +72,41 @@ class TestData(unittest.TestCase):
                          {"a/cases", "certs/leaf.pem", "certs", "a/local.pem"})
 
     def test_things_that_are_not_data(self):
-        self.assertEqual(self.refs('"testdata/x" "sub" "../certs/c.go" "../../etc" ".." "../" "nope.txt" "LOCAL.pem" "a_test.go" "m/a"'), set())
+        self.assertEqual(self.refs('"testdata/x" "sub" "../../etc" ".." "../" "nope.txt" "LOCAL.pem" "a_test.go" "m/a"'), set())
+
+    def test_go_files_opened_as_data(self):
+        (self.d / "a/form.go").write_text("package a")
+        self.assertEqual(self.refs('os.Open("form.go"); os.Open("../certs/c.go"); os.Open("a_test.go")'), {"a/form.go", "certs/c.go"})
+        (self.d / "BUILD.bazel").write_text("")
+        (self.d / "certs/BUILD.bazel").write_text("")
+        (self.d / "a/BUILD.bazel").write_text('go_test(\n    name = "a_test",\n    srcs = ["a_test.go"],\n)\n')
+        bazelify_go.declare_data(self.d, ["a/a_test.go"])
+        self.assertIn('"form.go"', (self.d / "a/BUILD.bazel").read_text())
+        self.assertIn('srcs = ["c.go"],', (self.d / "certs/BUILD.bazel").read_text())
+
+    def test_running_it_again_changes_nothing(self):
+        (self.d / "BUILD.bazel").write_text("")
+        (self.d / "certs/BUILD.bazel").write_text('go_library(name = "certs")\n')
+        (self.d / "a/BUILD.bazel").write_text('go_test(\n    name = "a_test",\n    srcs = ["a_test.go"],\n)\n')
+        (self.d / "a/a_test.go").write_text('"./cases" "../certs/leaf.pem"')
+        builds = [self.d / "a/BUILD.bazel", self.d / "certs/BUILD.bazel"]
+        bazelify_go.declare_data(self.d, ["a/a_test.go"])
+        once = [b.read_text() for b in builds]
+        bazelify_go.declare_data(self.d, ["a/a_test.go"])
+        self.assertEqual([b.read_text() for b in builds], once)
+
+    def test_testdata_that_gazelle_leaves_out(self):
+        """Gazelle doesn't attach testdata/ once a Go package inside it has a BUILD file."""
+        for f, text in {"BUILD.bazel": "", "a/a_test.go": "", "a/testdata/t.tmpl": "", "a/testdata/pb/x.go": "", "a/testdata/pb/BUILD.bazel": "",
+                        "a/BUILD.bazel": 'go_test(\n    name = "a_test",\n    srcs = ["a_test.go"],\n)\n'}.items():
+            (self.d / f).parent.mkdir(parents=True, exist_ok=True)
+            (self.d / f).write_text(text)
+        self.assertEqual(bazelify_go.declare_data(self.d, ["a/a_test.go"]), {})  # expected, so not worth reporting
+        self.assertIn('data = glob(["testdata/**"], allow_empty = True),  # keep', (self.d / "a/BUILD.bazel").read_text())
+        (self.d / "a/testdata/BUILD.bazel").write_text("")
+        (self.d / "a/BUILD.bazel").write_text('go_test(\n    name = "a_test",\n    srcs = ["a_test.go"],\n)\n')
+        bazelify_go.declare_data(self.d, ["a/a_test.go"])
+        self.assertIn('data = ["//a/testdata:bazelify_data"],  # keep', (self.d / "a/BUILD.bazel").read_text())
 
     def test_data_is_declared_on_the_test_and_in_the_owning_package(self):
         (self.d / "BUILD.bazel").write_text("")
@@ -76,7 +115,7 @@ class TestData(unittest.TestCase):
         (self.d / "a/a_test.go").write_text('"./cases" "../certs/leaf.pem"')
         bazelify_go.declare_data(self.d, ["a/a_test.go"])
         a, c = (self.d / "a/BUILD.bazel").read_text(), (self.d / "certs/BUILD.bazel").read_text()
-        self.assertIn('data = glob(["cases/**", "testdata/**"]) + ["//certs:bazelify_data"],  # keep', a)
+        self.assertIn('data = glob(["cases/**", "testdata/**"], allow_empty = True) + ["//certs:bazelify_data"],  # keep', a)
         self.assertIn('"leaf.pem"', c)
 
 

@@ -50,12 +50,18 @@ Dry runs on real open-source projects:
 | 🐍 pyupgrade | 1,101 | **1,101** | 0 |
 | 🐍 networkx | 9,631 | **9,625** | 0 |
 | 🐹 go-sqlite3 | 81 | **81** | 0 |
+| 🐹 cobra | 429 | **428** | 0 |
+| 🐹 gorilla/mux | 347 | **347** | 0 |
+| 🐹 prometheus/client_golang | 964 | **964** | 0 |
+| 🐹 gin | 802 | **798** | 0 |
 | 🐹 caddy | 3,006 | **2,820** | 0 |
 
 **What about the ones that got away?**
 
 - **networkx (6):** skipped, because Bazel's tests couldn't find graphviz.
 - **caddy (186):** 184 skipped themselves because they look for certificates using the source file's path, which Bazel shortens. One runs the `go` command, and one reads a file from another package.
+- **cobra (1):** the test runs the `go` command, which Bazel tests can't see.
+- **gin (4):** they expect to read their own source code while running, using its full path.
 - **httpx's 2 edits:** several test files fight over port 8000, so they had to take turns.
 
 ## 🧰 What you need
@@ -235,7 +241,7 @@ As small as each language allows, because small targets mean Bazel rebuilds less
 - **Several Python packages in one repo?** A sub-package with its own `pyproject.toml` or `setup.py` isn't converted, so tests that import it fail under Bazel. The report says which.
 - **No `--find-links` folders.** Bazel only gets Python packages from an index.
 - **New Python cycles need a hand.** So do new files under a `src/` layout. Rerunning the dry run shows the lines to copy.
-- **Go 1.26 or newer** is used for the build, even if your `go.mod` asks for something older.
+- **Go 1.26 or newer** is used for the build, even if your `go.mod` asks for something older. Plain `go build` also keeps some old behaviour for old `go.mod` versions, such as how `panic(nil)` works. Bazel doesn't.
 - **Not covered:** C/C++ files, shell scripts, docs, linting and packaging. Keep your current commands for those.
 
 ## 🗺️ Tour of the repo
